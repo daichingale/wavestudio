@@ -17,7 +17,7 @@
 
   function create({ project, receive, changed, active }) {
     let peer, channel, host, connected = false, editing = false, sending = false;
-    let pending = false, handoff = false, incoming, timer;
+    let pending = false, handoff = false, incoming, timer, deadline;
 
     function close(message = 'セッションを終了しました。') {
       const previous = peer;
@@ -25,6 +25,7 @@
       connected = editing = sending = pending = handoff = false;
       incoming = undefined;
       clearTimeout(timer);
+      clearTimeout(deadline);
       previous?.close();
       changed(message);
     }
@@ -34,6 +35,7 @@
       transport.binaryType = 'arraybuffer';
       transport.onopen = () => {
         if (peer !== connection) return;
+        clearTimeout(deadline);
         connected = true; editing = host;
         changed(host ? '接続しました。こちらが編集中です。' : '接続しました。相手のプロジェクトを受信します。');
         if (host) sync();
@@ -103,15 +105,68 @@
         check();
       });
       if (peer !== connection) throw Error('セッションが終了しました。');
+      if (!/^a=candidate:/m.test(connection.localDescription.sdp)) {
+        throw Error('このネットワークでは直接接続の経路が見つかりません。ファイル共有か同じブラウザ内の接続を使ってください。');
+      }
       return encode(connection.localDescription);
     }
 
-    async function invite() {
+    function localConnection(id, isHost) {
+      if (peer) throw Error('現在のセッションを終了してください。');
+      const pipe = new BroadcastChannel(`wavestudio-${location.pathname}-${id}`);
+      const me = isHost ? id : crypto.randomUUID();
+      let other = isHost ? null : id;
+      const transport = {
+        readyState: 'connecting', bufferedAmount: 0,
+        send(data) { pipe.postMessage({ from: me, to: other, type: 'data', data }); },
+      };
+      const connection = {
+        id, local: true,
+        connect(recipient) {
+          if (other || typeof recipient !== 'string') throw Error('すでに接続しています。');
+          other = recipient;
+          pipe.postMessage({ from: me, to: other, type: 'open' });
+          transport.readyState = 'open';
+          transport.onopen();
+        },
+        close() {
+          if (transport.readyState === 'open') pipe.postMessage({ from: me, to: other, type: 'close' });
+          transport.readyState = 'closed';
+          pipe.close();
+        },
+      };
+      pipe.onmessage = ({ data: packet }) => {
+        if (peer !== connection || packet?.to !== me || packet.from !== other) return;
+        if (packet.type === 'open' && transport.readyState === 'connecting') {
+          transport.readyState = 'open'; transport.onopen();
+        } else if (packet.type === 'close') {
+          transport.onclose();
+        } else if (packet.type === 'data' && transport.readyState === 'open') {
+          transport.onmessage({ data: packet.data });
+        }
+      };
+      peer = connection; host = isHost;
+      attach(connection, transport);
+      changed('同じブラウザのタブとの接続を待っています。');
+      return me;
+    }
+
+    async function invite(local = false) {
+      if (local) {
+        const id = crypto.randomUUID();
+        localConnection(id, true);
+        return `WS-LOCAL:${id}`;
+      }
       const connection = start(true);
       return localCode(connection, await connection.createOffer());
     }
 
     async function join(code) {
+      const local = code.trim().match(/^WS-LOCAL:([0-9a-f-]{36})$/);
+      if (local) {
+        const me = localConnection(local[1], false);
+        return `WS-LOCAL-ANSWER:${local[1]}:${me}`;
+      }
       const offer = decode(code, 'offer');
       const connection = start(false);
       await connection.setRemoteDescription(offer);
@@ -120,7 +175,17 @@
 
     async function accept(code) {
       if (!peer || !host) throw Error('先に招待コードを作ってください。');
+      if (peer.local) {
+        const matching = code.trim().match(/^WS-LOCAL-ANSWER:([0-9a-f-]{36}):([0-9a-f-]{36})$/);
+        if (!matching || matching[1] !== peer.id) throw Error('この招待に対応する応答コードを貼ってください。');
+        peer.connect(matching[2]);
+        return;
+      }
       await peer.setRemoteDescription(decode(code, 'answer'));
+      if (!connected) {
+        clearTimeout(deadline);
+        deadline = setTimeout(() => close('直接接続できませんでした。ファイル共有か別のネットワークを試してください。'), 25000);
+      }
     }
 
     function sync() {

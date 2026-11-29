@@ -20,7 +20,7 @@
 </style></head>
 <body>
   <header class="masthead">
-    <div class="brand"><span class="brandmark" aria-hidden="true">≋</span><h1>WaveStudio</h1><span class="edition">0.3.1</span></div>
+    <div class="brand"><span class="brandmark" aria-hidden="true">≋</span><h1>WaveStudio</h1><span class="edition">0.3.2</span></div>
     <div class="files"><button id="open">プロジェクトを開く</button><button id="save">保存</button><button id="share">共有</button><button id="export" class="primary">書き出し ↗</button></div>
   </header>
   <main>
@@ -61,6 +61,7 @@
     <h2 id="share-title">共有・共同編集</h2>
     <p>音源を含むプロジェクトを渡すにはファイル共有を使います。共同編集は2人で接続し、編集権を交代します。</p>
     <div class="share-actions"><button id="share-file">プロジェクトを共有</button><button id="invite-peer">招待コードを作る</button><button id="join-peer">招待コードで参加</button></div>
+    <label id="local-mode-label"><span>同じブラウザの別タブで接続</span><input id="local-mode" type="checkbox"></label>
     <div id="peer-fields" hidden>
       <p id="peer-instructions"></p>
       <label for="peer-input" id="peer-label">受け取ったコード</label><textarea id="peer-input" rows="3" spellcheck="false" maxlength="240000"></textarea>
@@ -386,7 +387,7 @@
 
   function create({ project, receive, changed, active }) {
     let peer, channel, host, connected = false, editing = false, sending = false;
-    let pending = false, handoff = false, incoming, timer;
+    let pending = false, handoff = false, incoming, timer, deadline;
 
     function close(message = 'セッションを終了しました。') {
       const previous = peer;
@@ -394,6 +395,7 @@
       connected = editing = sending = pending = handoff = false;
       incoming = undefined;
       clearTimeout(timer);
+      clearTimeout(deadline);
       previous?.close();
       changed(message);
     }
@@ -403,6 +405,7 @@
       transport.binaryType = 'arraybuffer';
       transport.onopen = () => {
         if (peer !== connection) return;
+        clearTimeout(deadline);
         connected = true; editing = host;
         changed(host ? '接続しました。こちらが編集中です。' : '接続しました。相手のプロジェクトを受信します。');
         if (host) sync();
@@ -472,15 +475,68 @@
         check();
       });
       if (peer !== connection) throw Error('セッションが終了しました。');
+      if (!/^a=candidate:/m.test(connection.localDescription.sdp)) {
+        throw Error('このネットワークでは直接接続の経路が見つかりません。ファイル共有か同じブラウザ内の接続を使ってください。');
+      }
       return encode(connection.localDescription);
     }
 
-    async function invite() {
+    function localConnection(id, isHost) {
+      if (peer) throw Error('現在のセッションを終了してください。');
+      const pipe = new BroadcastChannel(`wavestudio-${location.pathname}-${id}`);
+      const me = isHost ? id : crypto.randomUUID();
+      let other = isHost ? null : id;
+      const transport = {
+        readyState: 'connecting', bufferedAmount: 0,
+        send(data) { pipe.postMessage({ from: me, to: other, type: 'data', data }); },
+      };
+      const connection = {
+        id, local: true,
+        connect(recipient) {
+          if (other || typeof recipient !== 'string') throw Error('すでに接続しています。');
+          other = recipient;
+          pipe.postMessage({ from: me, to: other, type: 'open' });
+          transport.readyState = 'open';
+          transport.onopen();
+        },
+        close() {
+          if (transport.readyState === 'open') pipe.postMessage({ from: me, to: other, type: 'close' });
+          transport.readyState = 'closed';
+          pipe.close();
+        },
+      };
+      pipe.onmessage = ({ data: packet }) => {
+        if (peer !== connection || packet?.to !== me || packet.from !== other) return;
+        if (packet.type === 'open' && transport.readyState === 'connecting') {
+          transport.readyState = 'open'; transport.onopen();
+        } else if (packet.type === 'close') {
+          transport.onclose();
+        } else if (packet.type === 'data' && transport.readyState === 'open') {
+          transport.onmessage({ data: packet.data });
+        }
+      };
+      peer = connection; host = isHost;
+      attach(connection, transport);
+      changed('同じブラウザのタブとの接続を待っています。');
+      return me;
+    }
+
+    async function invite(local = false) {
+      if (local) {
+        const id = crypto.randomUUID();
+        localConnection(id, true);
+        return `WS-LOCAL:${id}`;
+      }
       const connection = start(true);
       return localCode(connection, await connection.createOffer());
     }
 
     async function join(code) {
+      const local = code.trim().match(/^WS-LOCAL:([0-9a-f-]{36})$/);
+      if (local) {
+        const me = localConnection(local[1], false);
+        return `WS-LOCAL-ANSWER:${local[1]}:${me}`;
+      }
       const offer = decode(code, 'offer');
       const connection = start(false);
       await connection.setRemoteDescription(offer);
@@ -489,7 +545,17 @@
 
     async function accept(code) {
       if (!peer || !host) throw Error('先に招待コードを作ってください。');
+      if (peer.local) {
+        const matching = code.trim().match(/^WS-LOCAL-ANSWER:([0-9a-f-]{36}):([0-9a-f-]{36})$/);
+        if (!matching || matching[1] !== peer.id) throw Error('この招待に対応する応答コードを貼ってください。');
+        peer.connect(matching[2]);
+        return;
+      }
       await peer.setRemoteDescription(decode(code, 'answer'));
+      if (!connected) {
+        clearTimeout(deadline);
+        deadline = setTimeout(() => close('直接接続できませんでした。ファイル共有か別のネットワークを試してください。'), 25000);
+      }
     }
 
     function sync() {
@@ -747,8 +813,12 @@
     ui['give-edit'].disabled = !session.canGive || busy || Boolean(recorder) || requestingMic;
     ui['share-file'].disabled = !tracks.length || busy;
     const idle = !busy && !recorder && !requestingMic;
-    ui['invite-peer'].disabled = session.started || !idle || typeof RTCPeerConnection === 'undefined';
-    ui['join-peer'].disabled = session.started || !idle || typeof RTCPeerConnection === 'undefined';
+    const localOnly = typeof RTCPeerConnection === 'undefined';
+    ui['local-mode-label'].hidden = typeof BroadcastChannel === 'undefined';
+    if (localOnly && !ui['local-mode-label'].hidden) ui['local-mode'].checked = true;
+    ui['local-mode'].disabled = session.started || localOnly;
+    ui['invite-peer'].disabled = session.started || !idle || (localOnly && ui['local-mode-label'].hidden);
+    ui['join-peer'].disabled = session.started || !idle || (localOnly && ui['local-mode-label'].hidden);
     for (const row of ui.rows.children) row.classList.toggle('current', row.dataset.id === selected);
     playhead(position);
     invalidate();
@@ -1374,7 +1444,7 @@
     sessionProjectSize();
     peerFields.hidden = peerResult.hidden = true;
     let code;
-    try { code = await session.invite(); }
+    try { code = await session.invite(ui['local-mode'].checked); }
     catch (error) { if (session.started) session.close(); throw error; }
     showCode(code, '相手に送る招待コード');
     peerFields.hidden = false;
@@ -1384,7 +1454,7 @@
     ui['peer-confirm'].onclick = () => void preparePeer(async () => {
       await session.accept(ui['peer-input'].value);
       peerFields.hidden = true;
-      peerMessage('接続を待っています…');
+      if (!session.connected) peerMessage('接続を待っています…');
     });
     peerMessage('');
   });
@@ -1425,6 +1495,7 @@
     try { session.give(); } catch (error) { note(error.message); }
   };
   ui['session-end'].onclick = () => { session.close(); peerFields.hidden = peerResult.hidden = true; };
+  window.addEventListener('pagehide', () => { if (session.started) session.close(); });
 
   ui.import.onclick = () => ui['audio-file'].click();
   ui['audio-file'].onchange = event => { imports([...event.target.files]); event.target.value = ''; };

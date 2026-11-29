@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ja">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WaveStudio</title><link rel="stylesheet" href="style.css?v=0.3.1"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WaveStudio</title><link rel="stylesheet" href="style.css?v=0.3.2"></head>
 <body>
   <header class="masthead">
-    <div class="brand"><span class="brandmark" aria-hidden="true">≋</span><h1>WaveStudio</h1><span class="edition">0.3.1</span></div>
+    <div class="brand"><span class="brandmark" aria-hidden="true">≋</span><h1>WaveStudio</h1><span class="edition">0.3.2</span></div>
     <div class="files"><button id="open">プロジェクトを開く</button><button id="save">保存</button><button id="share">共有</button><button id="export" class="primary">書き出し ↗</button></div>
   </header>
   <main>
@@ -44,6 +44,7 @@
     <h2 id="share-title">共有・共同編集</h2>
     <p>音源を含むプロジェクトを渡すにはファイル共有を使います。共同編集は2人で接続し、編集権を交代します。</p>
     <div class="share-actions"><button id="share-file">プロジェクトを共有</button><button id="invite-peer">招待コードを作る</button><button id="join-peer">招待コードで参加</button></div>
+    <label id="local-mode-label"><span>同じブラウザの別タブで接続</span><input id="local-mode" type="checkbox"></label>
     <div id="peer-fields" hidden>
       <p id="peer-instructions"></p>
       <label for="peer-input" id="peer-label">受け取ったコード</label><textarea id="peer-input" rows="3" spellcheck="false" maxlength="240000"></textarea>
@@ -55,5 +56,5 @@
     </div>
     <p id="peer-message" role="status"></p><div class="dialog-actions"><button id="share-close">閉じる</button></div>
   </dialog>
-  <script src="engine.js?v=0.3.1"></script><script src="recovery.js?v=0.3.1"></script><script src="collaboration.js?v=0.3.1"></script><script src="app.js?v=0.3.1"></script>
+  <script src="engine.js?v=0.3.2"></script><script src="recovery.js?v=0.3.2"></script><script src="collaboration.js?v=0.3.2"></script><script src="app.js?v=0.3.2"></script>
 </body></html>

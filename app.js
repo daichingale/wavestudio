@@ -188,8 +188,12 @@
     ui['give-edit'].disabled = !session.canGive || busy || Boolean(recorder) || requestingMic;
     ui['share-file'].disabled = !tracks.length || busy;
     const idle = !busy && !recorder && !requestingMic;
-    ui['invite-peer'].disabled = session.started || !idle || typeof RTCPeerConnection === 'undefined';
-    ui['join-peer'].disabled = session.started || !idle || typeof RTCPeerConnection === 'undefined';
+    const localOnly = typeof RTCPeerConnection === 'undefined';
+    ui['local-mode-label'].hidden = typeof BroadcastChannel === 'undefined';
+    if (localOnly && !ui['local-mode-label'].hidden) ui['local-mode'].checked = true;
+    ui['local-mode'].disabled = session.started || localOnly;
+    ui['invite-peer'].disabled = session.started || !idle || (localOnly && ui['local-mode-label'].hidden);
+    ui['join-peer'].disabled = session.started || !idle || (localOnly && ui['local-mode-label'].hidden);
     for (const row of ui.rows.children) row.classList.toggle('current', row.dataset.id === selected);
     playhead(position);
     invalidate();
@@ -815,7 +819,7 @@
     sessionProjectSize();
     peerFields.hidden = peerResult.hidden = true;
     let code;
-    try { code = await session.invite(); }
+    try { code = await session.invite(ui['local-mode'].checked); }
     catch (error) { if (session.started) session.close(); throw error; }
     showCode(code, '相手に送る招待コード');
     peerFields.hidden = false;
@@ -825,7 +829,7 @@
     ui['peer-confirm'].onclick = () => void preparePeer(async () => {
       await session.accept(ui['peer-input'].value);
       peerFields.hidden = true;
-      peerMessage('接続を待っています…');
+      if (!session.connected) peerMessage('接続を待っています…');
     });
     peerMessage('');
   });
@@ -866,6 +870,7 @@
     try { session.give(); } catch (error) { note(error.message); }
   };
   ui['session-end'].onclick = () => { session.close(); peerFields.hidden = peerResult.hidden = true; };
+  window.addEventListener('pagehide', () => { if (session.started) session.close(); });
 
   ui.import.onclick = () => ui['audio-file'].click();
   ui['audio-file'].onchange = event => { imports([...event.target.files]); event.target.value = ''; };
