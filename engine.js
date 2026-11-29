@@ -49,6 +49,13 @@
     return { ...row, clips: copy(row, start, finish).clips.map(item => ({ ...item, at: item.at + start })) };
   }
 
+  function duplicate(row, start, finish) {
+    const { clips } = copy(row, start, finish);
+    if (!clips.length) return null;
+    return { ...track(`${row.name} の複製`), gain: row.gain, pan: row.pan,
+      clips: clips.map(item => ({ ...item, id: uid(), at: item.at + start })) };
+  }
+
   function paste(row, at, contents) {
     if (at + contents.length > MAX_FRAMES || duration([row]) + contents.length > MAX_FRAMES) throw Error('編集可能な長さは最大1時間です。');
     const clips = split(row, at).clips.map(item => item.at >= at ? { ...item, at: item.at + contents.length } : item);
@@ -125,6 +132,8 @@
       let previousIn = 0;
       let previousOut = 0;
       const alpha = Math.exp(-2 * Math.PI * amount / RATE);
+      const delay = kind === 'echo' ? Math.max(1, Math.round(amount * RATE / 1000)) : 0;
+      let energy = 0;
       for (let i = 0; i < samples.length; i++) {
         const phase = clamp((item.at + i - a) / Math.max(1, b - a - 1), 0, 1);
         const value = input[i];
@@ -132,6 +141,17 @@
         if (kind === 'out') samples[i] = value * (1 - phase);
         if (kind === 'gain') samples[i] = value * amount;
         if (kind === 'silence') samples[i] = 0;
+        if (kind === 'lowpass') {
+          previousOut = (1 - alpha) * value + alpha * previousOut;
+          samples[i] = previousOut;
+        }
+        if (kind === 'echo') samples[i] = value + (i >= delay ? .35 * samples[i - delay] : 0);
+        if (kind === 'gate') {
+          const power = value * value;
+          const coefficient = power > energy ? .996 : .9998;
+          energy = coefficient * energy + (1 - coefficient) * power;
+          samples[i] = value * clamp(Math.sqrt(energy) / amount, .04, 1) ** 2;
+        }
         if (kind === 'highpass') {
           previousOut = alpha * (previousOut + value - previousIn);
           previousIn = value;
@@ -233,7 +253,7 @@
     return { tracks: data.tracks, sources };
   }
 
-  const api = { RATE, MAX_FRAMES, FFT_SIZE, clamp, db, end, uid, track, clip, duration, audible, replaceRange, split, copy, trim, paste, gains, mixBlock, wavHeader, wavBlock, effect, spectrum, saveProject, openProject };
+  const api = { RATE, MAX_FRAMES, FFT_SIZE, clamp, db, end, uid, track, clip, duration, audible, replaceRange, split, copy, trim, duplicate, paste, gains, mixBlock, wavHeader, wavBlock, effect, spectrum, saveProject, openProject };
   root.WaveEngine = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

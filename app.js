@@ -18,6 +18,46 @@
   const time = position => `${String(Math.floor(position / RATE / 60)).padStart(2, '0')}:${(position / RATE % 60).toFixed(3).padStart(6, '0')}`;
   const formatDb = value => value > 0 ? `${(20 * Math.log10(value)).toFixed(2)} dBFS` : '−∞ dBFS';
 
+  const session = WaveCollaboration.create({
+    active: () => busy || Boolean(recorder) || requestingMic || Boolean(gesture),
+    project: () => {
+      const blob = E.saveProject(tracks, sources);
+      if (blob.size > WaveCollaboration.LIMIT) throw Error('共同編集は64 MiBまでです。ファイル共有をご利用ください。');
+      return blob;
+    },
+    async receive(blob, stillConnected) {
+      const loaded = await E.openProject(blob);
+      if (!stillConnected()) return;
+      const wasEmpty = !tracks.length;
+      stop();
+      sessionProject(loaded);
+      if (wasEmpty) fit();
+      else { origin = clamp(origin, 0, maxOrigin()); update(); }
+      queueRecovery();
+    },
+    changed(message) {
+      if (message) {
+        ui['session-state'].textContent = message;
+        ui['peer-message'].textContent = message;
+      }
+      if (!session.started && message) note(message);
+      update();
+    },
+  });
+
+  function sessionProject(loaded) {
+    gesture = null;
+    sources.clear();
+    for (const [id, source] of loaded.sources) sources.set(id, source);
+    undo.length = redo.length = 0;
+    clipboard = null;
+    tracks = loaded.tracks;
+    if (!current()) selected = tracks[0]?.id ?? null;
+    const length = E.duration(tracks);
+    a = Math.min(a, length); b = Math.min(b, length); cursor = Math.min(cursor, length);
+    renderRows();
+  }
+
   function queueRecovery(changed = true) {
     if (changed) revision++;
     if (!recoveryReady || checkpoint || savedRevision === revision) return;
@@ -73,6 +113,7 @@
   }
 
   function commit(next, message, refresh = true) {
+    if (!session.canEdit) return;
     stop();
     undo.push(tracks);
     if (undo.length > 40) undo.shift();
@@ -84,22 +125,23 @@
     if (refresh) renderRows();
     update();
     queueRecovery();
+    session.sync();
     if (message) note(message);
   }
 
   function restore(from, to, message) {
-    if (!from.length) return;
+    if (!from.length || !session.canEdit) return;
     stop();
     to.push(tracks);
     tracks = from.pop();
     selected = current()?.id ?? tracks[0]?.id ?? null;
     origin = clamp(origin, 0, maxOrigin());
-    renderRows(); update(); queueRecovery(); note(message);
+    renderRows(); update(); queueRecovery(); session.sync(); note(message);
   }
 
   function edit(transform, message) {
     const row = current();
-    if (!row) return;
+    if (!row || !session.canEdit) return;
     const changed = transform(row);
     commit(tracks.map(item => item.id === row.id ? changed : item), message);
   }
@@ -129,6 +171,25 @@
     ui.import.disabled = busy || Boolean(recorder) || requestingMic;
     ui.record.disabled = busy || requestingMic;
     ui.empty.hidden = Boolean(tracks.length);
+    ui['zoom-level'].value = Math.log2(scale);
+    ui['visible-time'].textContent = `${(width() / scale).toPrecision(3)} 秒表示`;
+    ui['zoom-range'].disabled = a === b;
+    ui.duplicate.disabled = !current() || a === b || busy;
+    if (!session.canEdit) {
+      for (const id of ['cut', 'paste', 'split', 'delete', 'ripple', 'trim', 'effect', 'duplicate',
+        'undo', 'redo', 'open', 'import', 'add', 'record', 'demo', 'recover', 'dismiss-recovery']) ui[id].disabled = true;
+    } else {
+      ui.add.disabled = ui.demo.disabled = busy;
+      ui.recover.disabled = ui['dismiss-recovery'].disabled = busy;
+    }
+    for (const control of ui.rows.querySelectorAll('.track input, .track button')) control.disabled = !session.canEdit;
+    ui['session-bar'].hidden = !session.started;
+    ui.move.disabled = !session.canEdit;
+    ui['give-edit'].disabled = !session.canGive || busy || Boolean(recorder) || requestingMic;
+    ui['share-file'].disabled = !tracks.length || busy;
+    const idle = !busy && !recorder && !requestingMic;
+    ui['invite-peer'].disabled = session.started || !idle || typeof RTCPeerConnection === 'undefined';
+    ui['join-peer'].disabled = session.started || !idle || typeof RTCPeerConnection === 'undefined';
     for (const row of ui.rows.children) row.classList.toggle('current', row.dataset.id === selected);
     playhead(position);
     invalidate();
@@ -207,15 +268,15 @@
   const frameAt = (event, canvas) => clamp(Math.round(origin + (event.clientX - canvas.getBoundingClientRect().left) * RATE / scale), 0, MAX_FRAMES);
 
   function startGesture(event, id) {
-    if (event.button !== 0 || busy) return;
+    if (event.button !== 0 || !event.isPrimary || busy) return;
     stop();
     selected = id;
     const canvas = event.currentTarget;
     const at = frameAt(event, canvas);
-    const hit = moving && current().clips.findLast(item => item.at <= at && at < E.end(item));
+    const hit = moving && session.canEdit && current().clips.findLast(item => item.at <= at && at < E.end(item));
     gesture = { canvas, start: event.shiftKey && !moving ? a : at, hit, at: hit?.at };
     canvas.setPointerCapture(event.pointerId);
-    if (!moving) choose(gesture.start, at);
+    if (!moving || !session.canEdit) choose(gesture.start, at);
     else update();
   }
 
@@ -225,7 +286,7 @@
     if (gesture.hit) {
       gesture.at = clamp(gesture.hit.at + at - gesture.start, 0, MAX_FRAMES - gesture.hit.length);
       invalidate();
-    } else if (!moving) choose(gesture.start, at);
+    } else if (!moving || !session.canEdit) choose(gesture.start, at);
   }
 
   function endGesture(event) {
@@ -378,9 +439,8 @@
     origin = 0; update();
   }
 
-  function zoom(factor) {
-    const middle = xAt(cursor) >= 0 && xAt(cursor) <= width() ? cursor : origin + width() * RATE / scale / 2;
-    const position = xAt(middle);
+  function zoom(factor, position = xAt(cursor) >= 0 && xAt(cursor) <= width() ? xAt(cursor) : width() / 2) {
+    const middle = origin + position * RATE / scale;
     scale = clamp(scale * factor, .05, 48_000);
     origin = clamp(middle - position * RATE / scale, 0, maxOrigin()); update();
   }
@@ -427,7 +487,7 @@
   }
 
   function imports(files) {
-    if (!files.length || recorder || requestingMic) return;
+    if (!files.length || recorder || requestingMic || !session.canEdit) return;
     void doing(async () => {
       const items = [], failed = [];
       for (const file of files) {
@@ -635,6 +695,9 @@
         return;
       }
       let amount = kind === 'gain' ? E.db(clamp(value, -60, 36)) : clamp(value || 80, 20, 5000);
+      if (kind === 'lowpass') amount = clamp(value, 20, 18000);
+      if (kind === 'echo') amount = clamp(value, 10, 2000);
+      if (kind === 'gate') amount = E.db(clamp(value, -80, -10));
       if (kind === 'compress') amount = { threshold: clamp(value, -60, 0), ratio: clamp(ratio, 1, 20) };
       if (kind === 'normalize') {
         const peak = readLevels({ ...row, gain: 0, pan: 0 }, start, finish).peak;
@@ -660,13 +723,13 @@
     const finish = fields.get('range') === 'selection' ? Math.min(b, E.duration(tracks)) : E.duration(tracks);
     if (finish <= start) { note('書き出す範囲に音声がありません。'); return; }
     const format = fields.get('format');
+    const mixTracks = E.audible(tracks), mixSources = new Map(sources);
     const bits = format === 'wav16' ? 16 : format === 'wav32' ? 32 : 24;
     void doing(async () => {
       const portions = [E.wavHeader(finish - start, 2, bits)];
-      const audible = E.audible(tracks);
       let peaks = 0;
       for (let position = start; position < finish; position += RATE * 4) {
-        const block = E.mixBlock(audible, sources, position, Math.min(finish, position + RATE * 4));
+        const block = E.mixBlock(mixTracks, mixSources, position, Math.min(finish, position + RATE * 4));
         for (const channel of block) for (const value of channel) if (Math.abs(value) > 1) peaks++;
         portions.push(E.wavBlock(block, bits));
         note(`書き出し中 ${Math.min(100, Math.round((position + RATE * 4 - start) / (finish - start) * 100))}%`);
@@ -681,7 +744,7 @@
   }
 
   async function open(file, recovering = false) {
-    if (!file) return;
+    if (!file || !session.canEdit) return;
     await doing(async () => {
       note('プロジェクトを読み込み中…');
       const loaded = await E.openProject(file);
@@ -694,9 +757,115 @@
         ui['recovery-banner'].hidden = true;
         note('前回の編集を復元しました。');
       } else note('プロジェクトを開きました。');
-      queueRecovery();
+      queueRecovery(); session.sync();
     });
   }
+
+  const share = ui['share-dialog'];
+  let negotiating = false;
+  const peerFields = ui['peer-fields'], peerResult = ui['peer-result'];
+  const peerMessage = message => { ui['peer-message'].textContent = message; };
+
+  async function preparePeer(action) {
+    if (negotiating) return;
+    negotiating = true;
+    ui['peer-confirm'].disabled = true;
+    try { await action(); }
+    catch (error) { peerMessage(error.message || '接続の準備に失敗しました。'); }
+    finally { negotiating = false; ui['peer-confirm'].disabled = false; update(); }
+  }
+
+  ui.share.onclick = () => {
+    if (!session.started) {
+      peerFields.hidden = peerResult.hidden = true;
+      ui['peer-input'].value = ui['peer-code'].value = '';
+      peerMessage('');
+    }
+    update();
+    share.showModal();
+  };
+  ui['share-close'].onclick = () => share.close();
+  ui['share-file'].onclick = async () => {
+    if (!tracks.length) return;
+    const project = E.saveProject(tracks, sources);
+    const file = new File([project], 'WaveStudio-project.wstudio', { type: project.type });
+    try {
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: 'WaveStudio プロジェクト' });
+        peerMessage('プロジェクトを共有しました。');
+      } else {
+        download(project, file.name);
+        peerMessage('保存した .wstudio ファイルを相手に送ってください。');
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        download(project, file.name);
+        peerMessage('保存した .wstudio ファイルを相手に送ってください。');
+      }
+    }
+  };
+  function showCode(code, text) {
+    ui['peer-code'].value = code;
+    ui['peer-code-label'].textContent = text;
+    peerResult.hidden = false;
+  }
+
+  ui['invite-peer'].onclick = () => void preparePeer(async () => {
+    if (session.started) return;
+    sessionProjectSize();
+    peerFields.hidden = peerResult.hidden = true;
+    let code;
+    try { code = await session.invite(); }
+    catch (error) { if (session.started) session.close(); throw error; }
+    showCode(code, '相手に送る招待コード');
+    peerFields.hidden = false;
+    ui['peer-instructions'].textContent = '招待コードを相手に送り、相手から届いた応答コードをここに貼ります。';
+    ui['peer-label'].textContent = '相手から届いた応答コード';
+    ui['peer-confirm'].textContent = '接続';
+    ui['peer-confirm'].onclick = () => void preparePeer(async () => {
+      await session.accept(ui['peer-input'].value);
+      peerFields.hidden = true;
+      peerMessage('接続を待っています…');
+    });
+    peerMessage('');
+  });
+
+  function sessionProjectSize() {
+    if (E.saveProject(tracks, sources).size > WaveCollaboration.LIMIT) throw Error('共同編集は64 MiBまでです。ファイル共有をご利用ください。');
+  }
+
+  ui['join-peer'].onclick = () => {
+    if (session.started || negotiating) return;
+    peerFields.hidden = false; peerResult.hidden = true;
+    ui['peer-input'].value = '';
+    ui['peer-instructions'].textContent = '招待コードを貼って応答コードを作り、招待した相手に送り返します。';
+    ui['peer-label'].textContent = '受け取った招待コード';
+    ui['peer-confirm'].textContent = '応答コードを作る';
+    ui['peer-confirm'].onclick = () => void preparePeer(async () => {
+      if (tracks.length && !confirm('接続すると今の編集は相手のプロジェクトに置き換わります。参加しますか？')) return;
+      let code;
+      try { code = await session.join(ui['peer-input'].value); }
+      catch (error) { if (session.started) session.close(); throw error; }
+      showCode(code, '相手に送り返す応答コード');
+      peerFields.hidden = true;
+      peerMessage('招待した相手が応答コードを入力するまで待ちます。');
+    });
+    ui['peer-input'].focus();
+  };
+
+  ui['copy-code'].onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(ui['peer-code'].value);
+      peerMessage('コードをコピーしました。');
+    } catch {
+      ui['peer-code'].select();
+      peerMessage('選択したコードをコピーしてください。');
+    }
+  };
+  ui['give-edit'].onclick = () => {
+    try { session.give(); } catch (error) { note(error.message); }
+  };
+  ui['session-end'].onclick = () => { session.close(); peerFields.hidden = peerResult.hidden = true; };
 
   ui.import.onclick = () => ui['audio-file'].click();
   ui['audio-file'].onchange = event => { imports([...event.target.files]); event.target.value = ''; };
@@ -752,6 +921,44 @@
     if (current() && a < b && !busy) edit(row => E.trim(row, a, b), '選択した時間帯だけを残しました。');
   };
   ui.split.onclick = () => { if (!busy) edit(row => E.split(E.split(row, a), b), '選択の境界で分割'); };
+  ui.duplicate.onclick = () => {
+    if (!session.canEdit || busy || !current() || a === b) return;
+    const row = E.duplicate(current(), a, b);
+    if (!row) { note('選択範囲に複製するクリップがありません。'); return; }
+    stop();
+    selected = row.id;
+    commit([...tracks, row], '選択範囲を新しいトラックに複製しました。');
+  };
+  ui['zoom-range'].onclick = () => {
+    if (a === b) return;
+    scale = clamp(width() * .92 * RATE / (b - a), .05, 48_000);
+    origin = clamp(a - width() * .04 * RATE / scale, 0, maxOrigin());
+    update();
+  };
+  ui['zoom-level'].oninput = event => zoom(2 ** Number(event.target.value) / scale);
+  ui.editor.addEventListener('wheel', event => {
+    if (!(event.ctrlKey || event.metaKey) || !(event.target instanceof HTMLCanvasElement)) return;
+    event.preventDefault();
+    const position = event.clientX - event.target.getBoundingClientRect().left;
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+    zoom(Math.exp(-clamp(delta, -200, 200) / 250), position);
+  }, { passive: false });
+  let pinch = null;
+  function touchZoom(event) {
+    if (event.touches.length !== 2 || !(event.target instanceof HTMLCanvasElement)) {
+      pinch = null;
+      return;
+    }
+    const [first, second] = Array.from(event.touches);
+    const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
+    if (distance < 5) return;
+    event.preventDefault();
+    gesture = null;
+    const middle = (first.clientX + second.clientX) / 2 - ui.ruler.getBoundingClientRect().left;
+    if (pinch) zoom(distance / pinch, middle);
+    pinch = distance;
+  }
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) ui.editor.addEventListener(type, touchZoom, { passive: false });
   ui.in.onclick = () => zoom(1.6); ui.out.onclick = () => zoom(1 / 1.6); ui.fit.onclick = fit;
   ui.scroll.oninput = () => { origin = Number(ui.scroll.value); playhead(playback ? playPosition() : cursor); invalidate(); };
   ui.from.onchange = () => { stop(); choose(Math.round((Number(ui.from.value) || 0) * RATE), b); };
@@ -764,29 +971,29 @@
   };
   ui.effect.onclick = () => {
     if (!current() || a === b || busy) return;
-    panel('選択範囲にエフェクト', '<label>種類<select id="effect-kind" name="kind"><option value="gain">増幅</option><option value="normalize">ピーク正規化</option><option value="compress">コンプレッサー</option><option value="in">フェードイン</option><option value="out">フェードアウト</option><option value="silence">無音化</option><option value="reverse">逆再生</option><option value="highpass">ハイパスフィルター</option></select></label><label id="effect-amount-label"><span>増幅量（dB）</span><input id="effect-amount" type="number" name="amount" min="-60" max="36" step="0.1" value="3" required></label><label id="effect-ratio-label" style="display:none">圧縮比（:1）<input id="effect-ratio" type="number" name="ratio" min="1" max="20" step="0.1" value="3" disabled required></label>', fields => applyEffect(fields.get('kind'), Number(fields.get('amount')), Number(fields.get('ratio'))));
+    panel('選択範囲にエフェクト', '<label>種類<select id="effect-kind" name="kind"><option value="gain">増幅</option><option value="normalize">ピーク正規化</option><option value="compress">コンプレッサー</option><option value="in">フェードイン</option><option value="out">フェードアウト</option><option value="silence">無音化</option><option value="reverse">逆再生</option><option value="highpass">ハイパスフィルター</option><option value="lowpass">ローパスフィルター</option><option value="echo">エコー</option><option value="gate">ノイズゲート</option></select></label><label id="effect-amount-label"><span>増幅量（dB）</span><input id="effect-amount" type="number" name="amount" min="-60" max="36" step="0.1" value="3" required></label><label id="effect-ratio-label" style="display:none">圧縮比（:1）<input id="effect-ratio" type="number" name="ratio" min="1" max="20" step="0.1" value="3" disabled required></label>', fields => applyEffect(fields.get('kind'), Number(fields.get('amount')), Number(fields.get('ratio'))));
     $('effect-kind').onchange = () => {
       const kind = $('effect-kind').value;
       const input = $('effect-amount');
-      const options = { gain: ['増幅量（dB）', -60, 36, 3], normalize: ['目標ピーク（dBFS）', -60, 0, -1], highpass: ['カットオフ（Hz）', 20, 5000, 80], compress: ['しきい値（dBFS）', -60, 0, -18] }[kind];
+      const options = { gain: ['増幅量（dB）', -60, 36, 3], normalize: ['目標ピーク（dBFS）', -60, 0, -1], highpass: ['カットオフ（Hz）', 20, 5000, 80], lowpass: ['カットオフ（Hz）', 20, 18000, 3000], echo: ['遅延（ミリ秒）', 10, 2000, 250], gate: ['しきい値（dBFS）', -80, -10, -42], compress: ['しきい値（dBFS）', -60, 0, -18] }[kind];
       $('effect-ratio').disabled = kind !== 'compress';
       $('effect-ratio-label').style.display = kind === 'compress' ? '' : 'none';
       input.disabled = !options; $('effect-amount-label').style.display = options ? '' : 'none';
       if (options) { const [label, min, max, value] = options; input.previousElementSibling.textContent = label; Object.assign(input, { min, max, value }); }
     };
   };
-  ui.help.onclick = () => panel('ショートカット', '<dl><dt>再生・一時停止</dt><dd>Space</dd><dt>先頭へ</dt><dd>Home</dd><dt>コピー・切り取り・貼り付け</dt><dd>Ctrl/⌘ + C / X / V</dd><dt>元に戻す・やり直す</dt><dd>Ctrl/⌘ + Z / Shift + Z</dd><dt>トラック全選択</dt><dd>Ctrl/⌘ + A</dd><dt>分割</dt><dd>S</dd><dt>範囲を削除</dt><dd>Delete</dd><dt>後続を詰めて削除</dt><dd>Shift + Delete</dd><dt>クリップ移動モード</dt><dd>M</dd><dt>選択範囲をループ</dt><dd>L</dd></dl><p>クリップをダブルクリックすると、クリップ全体を選択できます。</p>');
+  ui.help.onclick = () => panel('ショートカット', '<dl><dt>再生・一時停止</dt><dd>Space</dd><dt>先頭へ</dt><dd>Home</dd><dt>コピー・切り取り・貼り付け</dt><dd>Ctrl/⌘ + C / X / V</dd><dt>元に戻す・やり直す</dt><dd>Ctrl/⌘ + Z / Shift + Z</dd><dt>トラック全選択</dt><dd>Ctrl/⌘ + A</dd><dt>拡大・縮小・全体</dt><dd>＋ / − / 0</dd><dt>選択範囲を拡大</dt><dd>Z</dd><dt>タイムライン上でズーム</dt><dd>Ctrl/⌘ + ホイール</dd><dt>別トラックに複製</dt><dd>Ctrl/⌘ + D</dd><dt>分割</dt><dd>S</dd><dt>範囲を削除</dt><dd>Delete</dd><dt>後続を詰めて削除</dt><dd>Shift + Delete</dd><dt>クリップ移動モード</dt><dd>M</dd><dt>選択範囲をループ</dt><dd>L</dd></dl><p>クリップをダブルクリックすると、クリップ全体を選択できます。</p>');
   ui['panel-close'].onclick = () => ui.panel.close();
   ui.editor.ondragover = event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); ui.editor.classList.add('dragging'); } };
   ui.editor.ondragleave = event => { if (!ui.editor.contains(event.relatedTarget)) ui.editor.classList.remove('dragging'); };
   ui.editor.ondrop = event => { event.preventDefault(); ui.editor.classList.remove('dragging'); imports([...event.dataTransfer.files]); };
   ui.ruler.onpointerdown = event => { stop(); choose(frameAt(event, ui.ruler)); };
   document.addEventListener('keydown', event => {
-    if (ui.panel.open || event.target.matches('input,select,textarea,[contenteditable]') || (event.code === 'Space' && event.target.matches('button'))) return;
+    if (ui.panel.open || ui['share-dialog'].open || event.target.matches('input,select,textarea,[contenteditable]') || (event.code === 'Space' && event.target.matches('button'))) return;
     const key = event.key.toLowerCase();
     const modifier = event.ctrlKey || event.metaKey;
-    const id = modifier ? ({ z: event.shiftKey ? 'redo' : 'undo', y: 'redo', x: 'cut', c: 'copy', v: 'paste', a: 'all' })[key]
-      : ({ ' ': 'play', home: 'rewind', delete: event.shiftKey ? 'ripple' : 'delete', s: 'split', m: 'move', l: 'loop' })[key];
+    const id = modifier ? ({ z: event.shiftKey ? 'redo' : 'undo', y: 'redo', x: 'cut', c: 'copy', v: 'paste', a: 'all', d: 'duplicate' })[key]
+      : ({ ' ': 'play', home: 'rewind', delete: event.shiftKey ? 'ripple' : 'delete', s: 'split', m: 'move', l: 'loop', z: 'zoom-range', '+': 'in', '=': 'in', '-': 'out', '0': 'fit' })[key];
     if (id) { event.preventDefault(); ui[id].click(); }
   });
   new ResizeObserver(() => { origin = clamp(origin, 0, maxOrigin()); update(); }).observe(ui.ruler);

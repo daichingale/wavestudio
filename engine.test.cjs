@@ -78,3 +78,24 @@ test('compressor reduces sustained peaks and preserves stereo balance', () => {
   assert.equal(right.at(-1), left.at(-1) / 2);
   assert.ok(left[0] > left.at(-1));
 });
+
+test('duplicating a range preserves timeline and sample offsets with fresh IDs', () => {
+  const { row, sources } = fixture();
+  const duplicate = E.duplicate(row, 4, 6);
+  assert.notEqual(duplicate.id, row.id);
+  assert.notEqual(duplicate.clips[0].id, row.clips[0].id);
+  assert.deepEqual([...E.mixBlock([duplicate], sources, 3, 8)[0]], [0, .25, .5, 0, 0]);
+});
+
+test('low-pass, echo and gate process samples inside the requested clip', () => {
+  const impulse = new Float32Array(1500);
+  impulse[10] = 1;
+  const clip = { at: 0, offset: 10, length: 1000 };
+  const lowpass = E.effect([impulse], clip, 'lowpass', 300, 0, 1000)[0];
+  const echo = E.effect([impulse], clip, 'echo', 10, 0, 1000)[0];
+  assert.ok(lowpass[0] > 0 && lowpass[0] < 1 && lowpass[1] > 0);
+  assert.ok(Math.abs(echo[480] - .35) < 1e-7 && echo[0] === 1);
+  const quiet = Float32Array.from({ length: 3000 }, () => .001);
+  const gate = E.effect([quiet], { at: 0, offset: 0, length: 3000 }, 'gate', .01, 0, 3000)[0];
+  assert.ok(gate.at(-1) < .0001);
+});

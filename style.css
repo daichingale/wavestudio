@@ -3,3 +3,13 @@
 @media(max-width:720px){:root{--sidebar:125px}.masthead{padding:12px 10px;gap:6px}.brand h1{font-size:17px}.brandmark{width:26px;height:26px;font-size:22px}.edition{display:none}.files{gap:4px}.files button{font-size:10px;padding:6px}main{padding:12px 8px 0}.transport{gap:8px;padding:8px;flex-wrap:wrap}.controls{gap:4px}.controls button{width:31px;height:34px}.demo{font-size:11px}.level{display:none}.tools{gap:6px;padding:7px}.tools button{font-size:11px;padding:5px 6px}.zoom{margin-left:0}.track{padding:6px}.track label{grid-template-columns:26px minmax(0,1fr) 29px;font-size:9px}#editor{min-height:330px}.selection{padding:7px;gap:6px}}
 :root{--playhead:0px}.timeline-head,.row{position:relative;overflow:hidden}.timeline-head::after,.row::after{content:"";position:absolute;top:0;bottom:0;left:var(--sidebar);width:1px;background:#ffe2a1;pointer-events:none;transform:translateX(var(--playhead))}
 :root #recovery-banner{display:flex;align-items:center;flex-wrap:wrap;gap:8px;border:1px solid #42775e;border-radius:9px;background:#21372f;padding:10px 14px;margin-bottom:12px;font-size:13px}#recovery-banner[hidden]{display:none!important}#recovery-message{margin-right:auto}#autosave{margin-left:auto;text-align:right}
+
+.files { flex-wrap: wrap; justify-content: flex-end; }
+.zoom-level { display: flex; align-items: center; gap: 5px; color: #b3c2c1; font-size: 11px; white-space: nowrap; }
+.zoom-level input { width: 76px; accent-color: var(--accent, #83f0bc); }
+#session-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px; border: 1px solid #42775e; background: #21372f; border-radius: 8px; }
+#session-bar[hidden], #share-dialog [hidden] { display: none; }
+#session-state { flex: 1; font-size: 13px; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#share-dialog textarea { width: 100%; padding: 8px; margin-bottom: 6px; border: 1px solid #41514f; border-radius: 6px; background: #121b1c; color: inherit; resize: vertical; }
+#share-dialog label { justify-content: start; }

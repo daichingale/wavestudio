@@ -3,10 +3,11 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WaveStudio</title><link rel="stylesheet" href="style.css"></head>
 <body>
   <header class="masthead">
-    <div class="brand"><span class="brandmark" aria-hidden="true">≋</span><h1>WaveStudio</h1><span class="edition">0.2</span></div>
-    <div class="files"><button id="open">プロジェクトを開く</button><button id="save">保存</button><button id="export" class="primary">書き出し ↗</button></div>
+    <div class="brand"><span class="brandmark" aria-hidden="true">≋</span><h1>WaveStudio</h1><span class="edition">0.3</span></div>
+    <div class="files"><button id="open">プロジェクトを開く</button><button id="save">保存</button><button id="share">共有</button><button id="export" class="primary">書き出し ↗</button></div>
   </header>
   <main>
+    <aside id="session-bar" hidden><span id="session-state" role="status"></span><button id="give-edit">編集権を渡す</button><button id="session-end">退出</button></aside>
     <aside id="recovery-banner" hidden aria-label="プロジェクトの復元"><span id="recovery-message"></span><button id="recover" class="accent">前回の編集を復元</button><button id="dismiss-recovery">新規で開始</button></aside>
     <section class="transport" aria-label="再生コントロール">
       <div class="controls"><button id="rewind" title="先頭へ (Home)" aria-label="先頭へ">|◀</button><button id="play" class="play" title="再生 / 停止 (Space)" aria-label="再生">▶</button><button id="stop" aria-label="停止" title="停止">■</button><button id="record" aria-label="録音開始" title="マイク録音">●</button><button id="loop" title="選択範囲をループ (L)" aria-pressed="false">↻</button></div>
@@ -18,8 +19,8 @@
       <div class="tools">
         <div class="group"><button id="import" class="accent">＋ 音声を追加</button><button id="add" title="空のトラック">＋ トラック</button></div>
         <div class="group"><button id="undo" title="元に戻す (Ctrl+Z)">↶</button><button id="redo" title="やり直し (Ctrl+Shift+Z)">↷</button><button id="cut" title="切り取り (Ctrl+X)">切り取り</button><button id="copy" title="コピー (Ctrl+C)">コピー</button><button id="paste" title="貼り付け (Ctrl+V)">貼り付け</button><button id="split" title="分割 (S)">分割</button><button id="delete" title="範囲を削除 (Delete)">削除</button><button id="ripple" title="範囲を削除して選択トラックの後続を詰める (Shift+Delete)">詰めて削除</button></div>
-        <div class="group"><button id="move" title="波形をドラッグして移動 (M)" aria-pressed="false">移動</button><button id="trim" title="選択した時間帯だけ残す">範囲を残す</button><button id="effect" title="選択範囲にエフェクト">効果</button><button id="spectrum" title="スペクトログラム表示に切り替え" aria-pressed="false">周波数</button></div>
-        <div class="group zoom"><button id="out" aria-label="縮小">−</button><button id="in" aria-label="拡大">＋</button><button id="fit">全体</button></div>
+        <div class="group"><button id="move" title="波形をドラッグして移動 (M)" aria-pressed="false">移動</button><button id="duplicate" title="選択範囲を新しいトラックに複製 (Ctrl+D)">複製</button><button id="trim" title="選択した時間帯だけ残す">範囲を残す</button><button id="effect" title="選択範囲にエフェクト">効果</button><button id="spectrum" title="スペクトログラム表示に切り替え" aria-pressed="false">周波数</button></div>
+        <div class="group zoom"><button id="out" aria-label="縮小">−</button><button id="in" aria-label="拡大">＋</button><button id="fit">全体</button><button id="zoom-range" title="選択範囲を拡大 (Z)">選択範囲</button><label class="zoom-level"><input id="zoom-level" type="range" min="-4.3" max="15.55" step="0.01" aria-label="ズーム倍率"><output id="visible-time"></output></label></div>
       </div>
       <div id="editor" tabindex="0" aria-label="波形タイムライン">
         <div class="timeline-head"><div class="col-label">トラック</div><canvas id="ruler" aria-label="時間目盛り"></canvas></div>
@@ -39,5 +40,20 @@
   <input id="audio-file" type="file" multiple hidden>
   <input id="project-file" type="file" accept=".wstudio" hidden>
   <dialog id="panel"><form id="panel-form"><h2 id="panel-title"></h2><div id="panel-body"></div><div class="dialog-actions"><button type="button" id="panel-close">閉じる</button><button type="submit" id="panel-submit" class="primary">実行</button></div></form></dialog>
-  <script src="engine.js"></script><script src="recovery.js"></script><script src="app.js"></script>
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <h2 id="share-title">共有・共同編集</h2>
+    <p>音源を含むプロジェクトを渡すにはファイル共有を使います。共同編集は2人で接続し、編集権を交代します。</p>
+    <div class="share-actions"><button id="share-file">プロジェクトを共有</button><button id="invite-peer">招待コードを作る</button><button id="join-peer">招待コードで参加</button></div>
+    <div id="peer-fields" hidden>
+      <p id="peer-instructions"></p>
+      <label for="peer-input" id="peer-label">受け取ったコード</label><textarea id="peer-input" rows="3" spellcheck="false" maxlength="240000"></textarea>
+      <button id="peer-confirm" class="primary">接続</button>
+    </div>
+    <div id="peer-result" hidden>
+      <label for="peer-code" id="peer-code-label">送るコード</label><textarea id="peer-code" rows="3" readonly></textarea>
+      <button id="copy-code">コードをコピー</button>
+    </div>
+    <p id="peer-message" role="status"></p><div class="dialog-actions"><button id="share-close">閉じる</button></div>
+  </dialog>
+  <script src="engine.js"></script><script src="recovery.js"></script><script src="collaboration.js"></script><script src="app.js"></script>
 </body></html>
