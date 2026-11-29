@@ -1,4 +1,4 @@
-# WaveStudio 0.3
+# WaveStudio 0.3.1
 
 ## 起動
 
