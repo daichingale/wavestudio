@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WaveStudio</title><link rel="stylesheet" href="style.css"></head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="brandmark" aria-hidden="true">≋</span><h1>WaveStudio</h1><span class="edition">0.2</span></div>
+    <div class="files"><button id="open">プロジェクトを開く</button><button id="save">保存</button><button id="export" class="primary">書き出し ↗</button></div>
+  </header>
+  <main>
+    <aside id="recovery-banner" hidden aria-label="プロジェクトの復元"><span id="recovery-message"></span><button id="recover" class="accent">前回の編集を復元</button><button id="dismiss-recovery">新規で開始</button></aside>
+    <section class="transport" aria-label="再生コントロール">
+      <div class="controls"><button id="rewind" title="先頭へ (Home)" aria-label="先頭へ">|◀</button><button id="play" class="play" title="再生 / 停止 (Space)" aria-label="再生">▶</button><button id="stop" aria-label="停止" title="停止">■</button><button id="record" aria-label="録音開始" title="マイク録音">●</button><button id="loop" title="選択範囲をループ (L)" aria-pressed="false">↻</button></div>
+      <div class="clock"><strong id="clock">00:00.000</strong><small>48 kHz · Float32</small></div>
+      <div class="level" aria-label="再生レベル"><meter id="meterL" min="0" max="1" value="0">L</meter><meter id="meterR" min="0" max="1" value="0">R</meter></div>
+      <button class="demo" id="demo">サンプルを追加</button>
+    </section>
+    <section class="workspace" aria-label="波形編集">
+      <div class="tools">
+        <div class="group"><button id="import" class="accent">＋ 音声を追加</button><button id="add" title="空のトラック">＋ トラック</button></div>
+        <div class="group"><button id="undo" title="元に戻す (Ctrl+Z)">↶</button><button id="redo" title="やり直し (Ctrl+Shift+Z)">↷</button><button id="cut" title="切り取り (Ctrl+X)">切り取り</button><button id="copy" title="コピー (Ctrl+C)">コピー</button><button id="paste" title="貼り付け (Ctrl+V)">貼り付け</button><button id="split" title="分割 (S)">分割</button><button id="delete" title="範囲を削除 (Delete)">削除</button><button id="ripple" title="範囲を削除して選択トラックの後続を詰める (Shift+Delete)">詰めて削除</button></div>
+        <div class="group"><button id="move" title="波形をドラッグして移動 (M)" aria-pressed="false">移動</button><button id="trim" title="選択した時間帯だけ残す">範囲を残す</button><button id="effect" title="選択範囲にエフェクト">効果</button><button id="spectrum" title="スペクトログラム表示に切り替え" aria-pressed="false">周波数</button></div>
+        <div class="group zoom"><button id="out" aria-label="縮小">−</button><button id="in" aria-label="拡大">＋</button><button id="fit">全体</button></div>
+      </div>
+      <div id="editor" tabindex="0" aria-label="波形タイムライン">
+        <div class="timeline-head"><div class="col-label">トラック</div><canvas id="ruler" aria-label="時間目盛り"></canvas></div>
+        <div id="rows"></div>
+        <div id="empty"><div class="empty-wave" aria-hidden="true">∿</div><strong>音声ファイルをここにドロップ</strong><span>ファイルを追加するか、サンプル波形で編集を試せます。</span></div>
+      </div>
+      <input id="scroll" type="range" min="0" max="0" value="0" aria-label="横スクロール">
+      <div class="selection">
+        <label>選択開始 <input id="from" type="number" min="0" step="0.001" value="0.000"><span>秒</span></label>
+        <label>選択終了 <input id="to" type="number" min="0" step="0.001" value="0.000"><span>秒</span></label>
+        <output id="range">長さ 0.000 秒</output>
+        <button id="all">トラック全選択</button><button id="inspect">レベル測定</button>
+      </div>
+    </section>
+    <footer><span id="status" role="status">準備完了</span><span id="autosave">自動保存の確認中</span><button id="help">ショートカット</button></footer>
+  </main>
+  <input id="audio-file" type="file" multiple hidden>
+  <input id="project-file" type="file" accept=".wstudio" hidden>
+  <dialog id="panel"><form id="panel-form"><h2 id="panel-title"></h2><div id="panel-body"></div><div class="dialog-actions"><button type="button" id="panel-close">閉じる</button><button type="submit" id="panel-submit" class="primary">実行</button></div></form></dialog>
+  <script src="engine.js"></script><script src="recovery.js"></script><script src="app.js"></script>
+</body></html>
